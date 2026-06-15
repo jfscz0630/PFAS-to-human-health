@@ -1,0 +1,99 @@
+library(preventr)
+# 读取CSV文件
+df <- read.csv("十年CKD风险预测.csv", stringsAsFactors = FALSE) # 假设所有字符列都不需要转换为因子
+
+calculate_risk_wrapper <- function(row) {
+  # 从行中提取值，并确保数据类型正确
+  age <- as.numeric(row["age"])
+  
+  # 如果sex是字符型，并且函数期望的是因子型，则转换为因子型
+  # 如果sex已经是因子型，并且水平正确，则不需要转换
+  # 根据您的数据和函数的期望来调整这一行
+  sex <- as.character(row["sex"])
+  
+  sbp <- as.numeric(row["sbp"])
+  
+  # 对于逻辑型变量，如果它们是以0和1的形式存储的，可以转换为逻辑型
+  # 如果它们是因子型或字符型，并且函数期望逻辑型，也需要进行转换
+  # 根据您的数据和函数的期望来调整这些行
+  bp_tx <- as.logical(as.numeric(row["bp_tx"])) # 假设bp_tx是数值型0/1，需要转换为逻辑型
+  statin <- as.logical(as.numeric(row["statin"])) # 同上
+  dm <- as.logical(as.numeric(row["dm"])) # 同上
+  smoking <- as.logical(as.numeric(row["smoking"])) # 同上
+  
+  # 如果上述变量原本是因子型，并且水平是TRUE/FALSE或1/0，则可以使用以下代码转换：
+  # bp_tx <- as.logical(as.character(row["bp_tx"])) # 假设bp_tx是因子型，水平是"TRUE"/"FALSE"或"1"/"0"
+  # statin, dm, smoking 同理
+  
+  egfr <- as.numeric(row["egfr"])
+  bmi <- as.numeric(row["bmi"])
+  total_c <- as.numeric(row["total_c"]) # 假设total_c是数值型
+  # 对于可能包含空格或非数字字符的数值型列，先进行字符型转换，然后转换为数值型
+  hdl_c <- as.numeric(as.character(row["hdl_c"]))
+  hba1c <- as.numeric(as.character(row["hba1c"]))
+  uacr <- as.numeric(as.character(row["uacr"]))
+  
+  # 调用estimate_risk函数并返回结果
+  risk <- estimate_risk(
+    age = age,
+    sex = sex,
+    sbp = sbp,
+    bp_tx = bp_tx,
+    total_c = total_c,
+    hdl_c = hdl_c,
+    statin = statin,
+    dm = dm,
+    smoking = smoking,
+    egfr = egfr,
+    bmi = bmi,
+    hba1c = hba1c,
+    uacr = uacr,
+    time = "10yr",
+    chol_unit = "mg/dL",
+    optional_strict = FALSE,
+    quiet = FALSE
+  )
+  
+  return(risk)
+}
+
+# 应用calculate_risk_wrapper函数到数据框的每一行
+risks <- apply(df, 1, calculate_risk_wrapper)
+
+# 导出risks向量到CSV文件
+write.csv(data.frame(risk = risks), file = "risks_output.csv", row.names = FALSE)
+
+# 读取CSV文件到数据框中
+risks_df <- read.csv("risks_output.csv", stringsAsFactors = FALSE)
+
+# 确定数据框的列数
+num_cols <- ncol(risks_df)
+
+# 计算需要创建的新行数（每八列为一行，不足八列的也作为一行）
+new_num_rows <- ceiling(num_cols / 8)
+
+# 创建一个空的数据框来存储重新组织后的数据，初始化为NA（可选，取决于您是否想要保留NA）
+new_risks_df <- data.frame(matrix(NA, nrow = new_num_rows, ncol = 8))
+
+# 使用循环将数据框的列按照每八个一组进行分割，并填充到新数据框中
+for (i in 1:new_num_rows) {
+  start_col <- (i - 1) * 8 + 1 # 每组的起始列索引
+  end_col <- min(i * 8, num_cols) # 每组的结束列索引
+  
+  # 提取当前组的列数据
+  current_group <- risks_df[, start_col:end_col]
+  
+  # 如果当前组列数不足八个，用NA填充到八个（可选，取决于您的需求）
+  # 或者，如果您不想填充NA，可以直接使用current_group进行赋值
+  if (ncol(current_group) < 8) {
+    current_group <- cbind(current_group, data.frame(matrix(NA, nrow = nrow(current_group), ncol = 8 - ncol(current_group))))
+  }
+  
+  # 将当前组的数据赋值到新数据框的对应行中
+  new_risks_df[i, 1:ncol(current_group)] <- current_group
+}
+
+# 注意：这里我们没有去除任何NA列，因为我们已经确保了每行都有八个列（即使有些是NA）
+
+# 将新的数据框写出到一个新的CSV文件中
+write.csv(new_risks_df, file = "reshaped_risks_output.csv", row.names = FALSE)

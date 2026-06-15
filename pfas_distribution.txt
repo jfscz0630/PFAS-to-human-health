@@ -1,0 +1,115 @@
+# 清除环境并加载数据
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+df <- read.csv("全部+协.csv")
+library(tidyverse)
+library(patchwork) # 用于图形排版
+
+# 数据预处理管道
+df_clean <- df %>%
+  pivot_longer(cols = c(PFOA, PFOS, PFHxS, PFNA),
+               names_to = "Chemical",
+               values_to = "Concentration") %>%
+  mutate(CKM_Stage = factor(response,
+                            levels = 0:4,
+                            labels = paste("Stage", 0:4)),
+         Chemical = factor(Chemical, 
+                           levels = c("PFOA", "PFOS", "PFHxS", "PFNA"))) %>%
+  filter(Concentration > 0) %>%
+  group_by(Chemical) %>%
+  mutate(
+    Q1 = quantile(Concentration, 0.25, na.rm = TRUE),
+    Q3 = quantile(Concentration, 0.75, na.rm = TRUE),
+    IQR = Q3 - Q1,
+    Lower = pmax(Q1 - 1.5 * IQR, 0),
+    Upper = Q3 + 1.5 * IQR
+  ) %>%
+  filter(Concentration >= Lower & Concentration <= Upper) %>%
+  ungroup() %>%
+  select(-Q1, -Q3, -IQR, -Lower, -Upper)
+
+# 打印清洗结果
+df_trend <- df_clean %>%
+  group_by(X, Chemical, CKM_Stage) %>%
+  summarise(
+    Median = median(Concentration),
+    .groups = "drop"
+  )
+
+p_trend <- ggplot(df_trend, aes(x = X, y = Median, color = CKM_Stage)) +
+  geom_line(linewidth = 2) +  # 加粗趋势线
+  geom_point(size = 3.5) +         # 增大数据点
+  facet_wrap(~ Chemical, nrow = 2, scales = "free_y") +
+  scale_color_brewer(palette = "Set2") +
+  scale_x_continuous(breaks = unique(df$X)) +
+  labs(x = "Year", y = "Median concentration (ng/mL)", 
+       title = "Temporal Variation of Serum PFAS Concentrations by CKM Stage", 
+       color = "CKM Stage") +
+  
+  # 全面优化样式和尺寸
+  theme_minimal() +
+  theme(
+    # 面板边框和分面间隔
+    panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.8),
+    panel.spacing = unit(1.5, "lines"),  # 增加分面间距
+    
+    # 标题部分 - 放大并加粗
+    plot.title = element_text(size = 26, face = "bold", hjust = 0.5, margin = margin(b = 20)),
+    
+    # 坐标轴标题 - 放大并加粗
+    axis.title = element_text(size = 24, face = "bold"),
+    axis.title.x = element_text(margin = margin(t = 15, b = 5)),  # 增加上方边距
+    axis.title.y = element_text(margin = margin(r = 15, l = 5)), # 增加右侧边距
+    
+    # 坐标轴文本 - 放大
+    axis.text = element_text(size = 24, color = "black"),
+    axis.text.x = element_text(margin = margin(t = 5, b = 5)),
+    axis.text.y = element_text(margin = margin(r = 5, l = 5)),
+    
+    # 图例部分 - 放大并优化位置
+    legend.title = element_text(size = 24, face = "bold", margin = margin(b = 8)),
+    legend.text = element_text(size = 20),
+    legend.position = "bottom",  # 图例放在底部
+    legend.key.size = unit(1.5, "cm"),  # 增大图例键大小
+    legend.spacing.x = unit(1, "cm"),   # 增大图例项间距
+    legend.margin = margin(t = 10, b = 10),  # 增大图例外边距
+    
+    # 分面标题 - 放大并加粗
+    strip.text = element_text(size = 24, face = "bold", 
+                              color = "black", 
+                              margin = margin(t = 10, b = 10)),  # 增大分面标题边距
+    
+    # 整体布局
+    plot.margin = margin(25, 25, 25, 25),  # 增大整体边距
+    panel.background = element_rect(fill = NA, color = NA),  # 移除内部细线
+    
+    # 网格线处理
+    panel.grid.major = element_line(color = "gray90", linewidth = 0.3),
+    panel.grid.minor = element_blank()
+  ) +
+  # 确保所有元素完整显示
+  coord_cartesian(clip = "off")
+
+# 输出高质量图像
+print(p_trend)
+ggsave("趋势.pdf", 
+       plot = p_trend,
+       width = 16,      # 增大宽度以适应放大元素
+       height = 18,     # 增大高度
+       dpi = 600,       # 提高分辨率
+       device = cairo_pdf)  # 使用cairo引擎
+
+
+
+# 可视化1：按CKM阶段分布（分面显示化学物质）
+p_dist <- ggplot(df_clean, aes(x = CKM_Stage, y = Concentration, fill = CKM_Stage)) +
+  geom_violin(alpha = 0.6, show.legend = FALSE) +
+  geom_boxplot(width = 0.1, alpha = 0.8, outlier.shape = NA) +
+  stat_summary(fun = "median", geom = "point", 
+               shape = 18, size = 3, color = "white") +
+  facet_wrap(~ Chemical, nrow = 2, scales = "free_y") +
+  scale_fill_brewer(palette = "Set2") +
+  labs(x = "慢性肾病阶段", y = "浓度 (ng/mL)", 
+       title = "PFAS浓度分布（按CKD阶段）") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))

@@ -1,0 +1,119 @@
+# 清除环境并加载数据
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+library(gWQS)
+#载入gWQS包
+library(ggplot2)
+#载入绘图所需的ggplot2包
+data=read.csv("WQS.csv")
+head(data)
+mixed_exposure <- names(data[,3:6])#定义混合污染物
+data$race <- as.factor(data$race)  # 假设race为字符型或数值型分类变量
+data$smoking <- as.factor(data$smoking) 
+wqsmodel1 <- gwqs(response ~ wqs + sex + age + race,#回归模型构建
+                  mix_name = mixed_exposure,#指定混合污染物
+                  data=data,#分析数据来源
+                  q =4,#设定几分位数，q=4即设置4分位数
+                  validation =0.6,#数据的60%作为训练集
+                  b =1000,#bootstrap次数
+                  b1_pos = TRUE,#为TRUE时表示混合暴露对结局的影响为正向的，FALSE表示反向
+                  b_constr = FALSE,# FALSE，表示在估计权重时，不对权重的方向进行约束
+                  family = binomial,#结局变量连续时选择gaussian，二分类变量选择binomial
+                  seed =1234)#涉及bootstrap重抽样，需要设定随机种子
+confint(wqsmodel1)#查看回归系数置信区间
+wqsmodel1$final_weights#查看各组分权重
+weights <- wqsmodel1$final_weights#提取权重
+weights <- weights[order(-weights$mean_weight),]#按照权重大小降序排序
+tau <-1/length(weights$mix_name) # 默认阈值为混合物中元素数量的倒数
+# 计算协变量方差膨胀因子（VIF）
+library(car)
+vif_model <- lm(response ~ sex + age + race , data = data)
+vif(vif_model)  # 若VIF >5，需考虑变量剔除或合并
+library(ggplot2)
+library(forcats)
+library(dplyr)
+
+# 数据预处理
+weights_sorted <- weights %>%
+  mutate(mix_name = fct_reorder(mix_name, mean_weight))  # 按权重升序排序
+
+# 创建阈值标签
+threshold_label <- data.frame(
+  label = paste0("Threshold = ", round(tau, 3)),
+  x = tau,
+  y = Inf
+)
+
+# 生成SCI级水平柱状图
+ggplot(weights_sorted, aes(x = mean_weight, y = mix_name)) +
+  geom_bar(stat = "identity", 
+           fill = "#287D8E",
+           color = "white",
+           width = 0.7,
+           alpha = 0.9) +
+  geom_vline(xintercept = tau, 
+             linetype = "dashed",
+             color = "#B24745",
+             linewidth = 0.8) +
+  geom_text(data = threshold_label,
+            aes(x = x, y = 0.8, label = label),
+            hjust = -0.1, 
+            vjust = -1,
+            color = "#B24745",
+            size = 6) +  # 增大标签字体
+  scale_x_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Female", y = NULL) +
+  theme_classic(base_size = 16) +  # 增大基础字号
+  theme(
+    text = element_text(family = "Arial", size = 16),  # 增大整体字体
+    axis.title.x = element_text(face = "bold", 
+                                size = 18,  # 增大X轴标题字号
+                                margin = margin(t = 15)),  # 增加上边距
+    axis.title.y = element_text(size = 18,  # 增大Y轴标题字号
+                                margin = margin(r = 15)),  # 增加右边距
+    axis.text = element_text(color = "black", size = 15),  # 增大坐标轴数字
+    axis.line = element_blank(),  # 移除轴线
+    axis.ticks = element_blank(),  # 移除刻度
+    panel.grid.major.x = element_line(color = "grey90"),
+    # 添加边框和边距
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    plot.margin = margin(20, 20, 20, 20)  # 增加绘图区域边距
+  ) +
+  coord_cartesian(clip = "off")
+
+ggsave("WQS2.pdf",  
+       width = 8, height = 6, dpi = 600,
+       device = cairo_pdf)
+# 计算污染物间相关系数
+cor_matrix <- cor(data[, mixed_exposure], 
+                  use = "pairwise.complete.obs", 
+                  method = "spearman")
+print(cor_matrix)
+
+# 绘制相关系数热图
+library(corrplot)
+corrplot(cor_matrix, method = "color", type = "upper", 
+         tl.col = "black", tl.srt = 45, 
+         addCoef.col = "black", number.cex = 0.7)
+
+
+
+
+
+# 查看完整系数表（含Estimate、Std. Error等）
+summary(wqsmodel1)
+
+# 提取WQS指数相关信息
+beta_wqs <- summary(wqsmodel1)$coefficients["wqs", "Estimate"]
+se_wqs <- summary(wqsmodel1)$coefficients["wqs", "Std. Error"]
+p_value <- summary(wqsmodel1)$coefficients["wqs", "Pr(>|z|)"]
+
+# 计算OR及置信区间
+OR <- exp(beta_wqs)
+OR_lower <- exp(beta_wqs - 1.96 * se_wqs)
+OR_upper <- exp(beta_wqs + 1.96 * se_wqs)
+
+# 综合输出
+cat("OR =", round(OR, 2), 
+    "95% CI: [", round(OR_lower, 2), ",", round(OR_upper, 2), "]", 
+    "P-value =", format(p_value, scientific = TRUE, digits = 2))

@@ -1,0 +1,260 @@
+rm(list=ls()) #clear Global Environment
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+nhanes_data <- read.csv("PFOA二分类C.csv")
+
+# ----------------------------
+# 非线性基准剂量（BMD）分析 - 正式数据版本（简化版）
+# 修改内容：移除所有协变量，仅保留剂量作为预测因子
+# ----------------------------
+
+### 一、环境准备
+library(mgcv)
+library(survey)
+library(ggplot2)
+library(boot)
+library(pROC)
+
+### 二、数据预处理
+model_data <- nhanes_data[, c("response", "dose", "weight")] # 仅保留必要变量
+
+### 三、数据拆分（训练集70% / 验证集30%）
+set.seed(123)
+train_index <- sample(1:nrow(model_data), size = floor(0.7*nrow(model_data)))
+train_data <- model_data[train_index, ]
+test_data <- model_data[-train_index, ]
+
+### 四、GAM模型构建（仅含剂量项）
+gam_model <- gam(
+  response ~ s(dose, k = 6, bs = "cr"),
+  family = quasibinomial(),
+  weights = weight,
+  data = train_data,
+  method = "REML"
+)
+
+### 五、验证集性能评估
+test_pred <- predict(gam_model, newdata = test_data, type = "response")
+test_data$response <- as.numeric(as.character(test_data$response))
+
+roc_obj <- roc(
+  response = test_data$response,
+  predictor = test_pred,
+  levels = c(0, 1),
+  direction = "<"
+)
+
+auc_value <- round(as.numeric(auc(roc_obj)), 3)
+cat("\n验证集AUC:", auc_value)
+
+plot(roc_obj, 
+     main = paste0("ROC Curve (AUC = ", auc_value, ")"),
+     col = "#1E90FF",
+     legacy.axes = TRUE,
+     print.auc = TRUE)
+
+### 六、BMD计算核心逻辑
+# 参数设置
+ref_data <- data.frame(dose = 0.07) # 基线剂量
+BMR <- 0.1
+
+# 计算基线风险
+baseline_prob <- as.numeric(predict(gam_model, 
+                                    newdata = ref_data, 
+                                    type = "response"))
+cat("基线风险概率:", baseline_prob, "\n")
+target_prob <- baseline_prob + BMR * (1 - baseline_prob)
+
+# 剂量序列生成
+dose_seq <- seq(0, max(model_data$dose)*1.5, length.out = 500)
+pred_data <- data.frame(dose = dose_seq)
+
+# 预测响应
+pred <- predict(gam_model, newdata = pred_data, type = "response", se.fit = TRUE)
+
+# BMD点估计
+bmd_point <- dose_seq[which.min(abs(pred$fit - target_prob))]
+
+# 置信区间计算
+se_index <- which.min(abs(pred$fit - target_prob))
+bmd_lower <- dose_seq[which.min(abs(pred$fit - (target_prob + 1.96*pred$se.fit[se_index])))]
+bmd_upper <- dose_seq[which.min(abs(pred$fit - (target_prob - 1.96*pred$se.fit[se_index])))]
+
+cat(sprintf("\nBMD10估计值: %.2f ng/mL", bmd_point))
+cat(sprintf("\n95%%置信区间: [%.2f, %.2f]",  bmd_upper, bmd_lower))
+
+### 七、可视化
+plot_data <- data.frame(
+  dose = dose_seq,
+  prob = pred$fit,
+  lower = pred$fit - 1.96*pred$se.fit,
+  upper = pred$fit + 1.96*pred$se.fit
+)
+
+ggplot(plot_data, aes(x = dose)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), alpha = 0.2) +
+  geom_line(aes(y = prob), color = "blue", linewidth = 1) +
+  geom_vline(xintercept = c(bmd_point, bmd_lower, bmd_upper), 
+             linetype = c("dashed", "dotted", "dotted"),
+             color = c("red", "orange", "orange")) +
+  labs(title = "简化版剂量-响应曲线",
+       x = "PFOA浓度 (ng/mL)",
+       y = "阳性概率") +
+  theme_minimal()
+
+### 九、U型曲线拐点分析
+### ----------------------------
+
+# 生成密集剂量序列（仅保留剂量变量）
+dose_grid <- data.frame(
+  dose = seq(min(model_data$dose), max(model_data$dose), length.out = 500),
+  weight = median(train_data$weight)
+)
+
+# 预测概率及其一阶导数
+pred_deriv <- predict(gam_model, newdata = dose_grid, 
+                      type = "response", se.fit = TRUE)
+
+# 数值微分计算导数（中心差分法）
+delta <- diff(dose_grid$dose)[1]  # 步长
+derivative <- c(NA, diff(pred_deriv$fit)/delta, NA)  # 添加NA保持长度一致
+
+# 寻找拐点（导数符号变化点）
+sign_changes <- which(diff(sign(derivative)) != 0)
+inflection_points <- dose_grid$dose[sign_changes]
+
+# 验证是否为极值点（U型曲线应有1个拐点）
+if(length(inflection_points) > 0) {
+  # 找到全局最小值（假设为U型曲线底部）
+  min_index <- which.min(pred_deriv$fit)
+  min_dose <- dose_grid$dose[min_index]
+  min_prob <- pred_deriv$fit[min_index]
+  
+  cat(sprintf("\n曲线拐点剂量值: %.2f ng/mL", min_dose))
+  cat(sprintf("\n对应概率最小值: %.3f", min_prob))
+} else {
+  warning("未检测到显著拐点")
+}
+
+### ----------------------------
+### 十、增强可视化
+### ----------------------------
+# 创建包含指定剂量的数据框
+bmd_upper_data <- data.frame(dose = bmd_upper)
+
+# 预测该剂量下的响应概率
+pred_at_bmd_upper <- as.numeric(predict(gam_model, 
+                                        newdata = bmd_upper_data, 
+                                        type = "response"))
+
+cat(sprintf("\n在剂量 x = %.2f ng/mL 时:\n预测响应概率 Y = %.4f (%.1f%%)",
+            bmd_upper,
+            pred_at_bmd_upper,
+            pred_at_bmd_upper * 100))
+
+
+enhanced_plot <- ggplot(plot_data, aes(x = dose)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), fill = "#9ECAE1", alpha = 0.3) +
+  geom_line(aes(y = prob), color = "#2171B5", linewidth = 1) +
+  annotate("point", x = min_dose, y = min_prob, color = "purple", size = 5) +
+  annotate("point", x = bmd_point, y = target_prob, color = "red", size = 5) +
+  annotate("point", x = bmd_upper, y = pred_at_bmd_upper, color = "tan1", size = 5) +
+  annotate("text", 
+           x = min_dose * 0.5, 
+           y = min_prob + 0.1,
+           label = sprintf("Threshold: %.2f", min_dose),
+           color = "#6A1B9A", 
+           hjust = 0,                     
+           family = "Arial",               
+           size = 5.5) +                   
+  annotate("text", 
+           x = bmd_point * 0.9, 
+           y = target_prob + 0.06,
+           label = sprintf("BMDL[10] == %.2f", bmd_point),
+           parse = TRUE,                   
+           color = "#D32F2F", 
+           hjust = 0, vjust = 0,
+           family = "Arial", 
+           fontface = "italic",            
+           size = 5.5) +
+annotate("text", 
+         x = bmd_upper * 0.9, 
+         y = target_prob + 0.06,
+         label = sprintf("BMD[10] == %.2f", bmd_upper),
+         parse = TRUE,                   
+         color = "tan1", 
+         hjust = 0, vjust = 0,
+         family = "Arial", 
+         fontface = "italic",            
+         size = 5.5) +
+  labs(x = "PFOA Concentration (ng/mL)", y = "Positive probability") +
+  # 关键修改部分：主题设置
+  theme_bw() +  # 使用有边框的主题
+  theme(
+    # 调整坐标轴标题字体大小
+    axis.title = element_text(size = 16, face = "bold"), # 同时加粗
+    # 调整坐标轴数字标签字体大小
+    axis.text = element_text(size = 12, color = "black"),
+    # 设置面板边框（外框）
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    # 增大外部边距（确保标题在框外）
+    plot.margin = margin(25, 15, 15, 25),  # 上、右、下、左边距
+    # 移动坐标轴标题位置（确保在框外）
+    axis.title.x = element_text(margin = margin(t = 15)),  # X标题上方留空
+    axis.title.y = element_text(margin = margin(r = 15)),  # Y标题右侧留空
+    # 自定义网格线（可选，使内部更清晰）
+    panel.grid.minor = element_blank()
+  )
+print(enhanced_plot)
+
+
+# 放左上角
+
+# 在绘图前先计算坐标参考点
+min_x <- min(plot_data$dose)
+max_x <- max(plot_data$dose)
+ref_x <- min_x + 0.01 * (max_x - min_x)  # 距离左边界5%的位置
+ref_y <- 1.05  # 距离顶部10%的位置
+
+enhanced_plot <- ggplot(plot_data, aes(x = dose)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), fill = "#9ECAE1", alpha = 0.3) +
+  geom_line(aes(y = prob), color = "#2171B5", linewidth = 1) +
+  annotate("point", x = min_dose, y = min_prob, color = "purple", size = 5) +
+  annotate("point", x = bmd_point, y = target_prob, color = "red", size = 5) +
+  annotate("point", x = bmd_upper, y = pred_at_bmd_upper, color = "tan1", size = 5) +
+  # 左上角文本标注 - 垂直排列
+  annotate("text", 
+           x = ref_x,
+           y = ref_y,
+           label = sprintf("Threshold: %.2f", min_dose),
+           color = "#6A1B9A", 
+           hjust = 0, vjust = 1,
+           family = "Arial", size = 7) +
+  annotate("text", 
+           x = ref_x,
+           y = ref_y - 0.05,  # 下移10%
+           label = sprintf("BMDL[10] == %.2f", bmd_upper),
+           parse = TRUE, color = "tan1", 
+           hjust = 0, vjust = 1,
+           family = "Arial", fontface = "italic", size = 7) +
+  annotate("text", 
+           x = ref_x,
+           y = ref_y - 0.1,  # 再下移10%
+           label = sprintf("BMD[10] == %.2f", bmd_point),
+           parse = TRUE, color = "red", 
+           hjust = 0, vjust = 1,
+           family = "Arial", fontface = "italic", size = 7) +
+  labs(x = "PFOA Concentration (ng/mL)", y = "Positive probability") +
+  theme_bw() +
+  theme(
+    axis.title = element_text(size = 20, face = "bold"),
+    axis.text = element_text(size = 16, color = "black"),
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    plot.margin = margin(25, 15, 15, 25),
+    axis.title.x = element_text(margin = margin(t = 15)),
+    axis.title.y = element_text(margin = margin(r = 15)),
+    panel.grid.minor = element_blank()
+  )
+print(enhanced_plot)
+ggsave("pfoa_curve.pdf", enhanced_plot, 
+       width = 8, height = 6, dpi = 600,  # 设定出版尺寸
+       device = cairo_pdf) 

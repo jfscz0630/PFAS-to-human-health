@@ -1,0 +1,251 @@
+# 清除环境并设置工作目录
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/疾病关系')
+
+# 加载必要的包
+library(tidyverse)
+library(survey)
+library(kableExtra)
+
+# 1. 数据预处理和详细检查
+df <- read.csv("CKM做多模型.csv")
+
+# 确保所有变量都是正确的类型
+df_clean <- df %>%
+  mutate(
+    # 确保response是数值型，且只有0和1
+    response = as.numeric(as.character(response)),
+    response = ifelse(response %in% c(0, 1), response, NA),
+    
+    # 处理PFOA
+    PFOA = as.numeric(as.character(PFOA)),
+    PFOA = ifelse(PFOA %in% 1:4, PFOA, NA),
+    PFOA = factor(PFOA, levels = 1:4, labels = c("Q1", "Q2", "Q3", "Q4")),
+    
+    # 处理性别
+    sex = as.numeric(as.character(sex)),
+    sex = ifelse(sex %in% 0:1, sex, NA),
+    sex = factor(sex, levels = 0:1, labels = c("Male", "Female")),
+    
+    # 处理其他变量
+    age = as.numeric(as.character(age)),
+    BMI = as.numeric(as.character(BMI)),
+    weight = as.numeric(as.character(weight)),
+    
+    # 处理分类变量
+    race = factor(race),
+    Smoke = factor(Smoke)
+  ) %>%
+  filter(complete.cases(response, PFOA, sex, age, race, BMI, Smoke, weight))
+
+cat("清理后样本量:", nrow(df_clean), "\n")
+
+# 2. 创建调查设计
+design <- svydesign(ids = ~1, weights = ~weight, data = df_clean)
+
+# 3. 定义三个模型
+models <- list(
+  "Model 1" = "response ~ PFOA * sex",
+  "Model 2" = "response ~ PFOA * sex + age + race", 
+  "Model 3" = "response ~ PFOA * sex + age + race + BMI + Smoke"
+)
+
+# 4. 拟合模型并计算交互作用
+results_list <- list()
+
+for(i in seq_along(models)) {
+  model_name <- names(models)[i]
+  formula_str <- models[[i]]
+  
+  cat(paste0("\n", strrep("=", 60), "\n"))
+  cat("正在分析:", model_name, "\n")
+  cat("公式:", formula_str, "\n")
+  cat(strrep("=", 60), "\n")
+  
+  tryCatch({
+    # 拟合包含交互项的模型
+    formula_with_int <- as.formula(formula_str)
+    model_with_int <- svyglm(formula_with_int, 
+                             design = design, 
+                             family = quasibinomial())
+    cat("模型拟合成功\n")
+    
+    # 创建无交互项的公式
+    formula_base <- gsub("\\*", "+", formula_str)  # 将*替换为+
+    formula_base <- gsub("\\+\\s*[^+]*:[^+]*", "", formula_base)  # 移除交互项
+    cat("无交互项公式:", formula_base, "\n")
+    
+    model_base <- svyglm(as.formula(formula_base), 
+                         design = design, 
+                         family = quasibinomial())
+    
+    # 使用anova进行似然比检验
+    cat("进行似然比检验...\n")
+    lrt_test <- anova(model_base, model_with_int, method = "Wald")
+    
+    # 提取交互作用p值
+    if(!is.null(lrt_test$p)) {
+      p_value <- lrt_test$p
+    } else {
+      p_value <- NA
+    }
+    
+    cat("交互作用p值:", p_value, "\n")
+    
+    # 提取模型系数
+    coef_summary <- tidy(model_with_int, exponentiate = TRUE, conf.int = TRUE) %>%
+      filter(str_detect(term, "PFOA|sex"))
+    
+    # 保存结果
+    results_list[[model_name]] <- list(
+      model = model_with_int,
+      coefficients = coef_summary,
+      interaction_p = p_value,
+      lrt_test = lrt_test
+    )
+    
+  }, error = function(e) {
+    cat("模型拟合失败:", e$message, "\n")
+  })
+}
+
+# 5. 整理交互作用结果
+cat(paste0("\n", strrep("=", 60), "\n"))
+cat("整体交互作用检验结果汇总\n")
+cat(strrep("=", 60), "\n")
+
+interaction_summary <- data.frame()
+
+for(model_name in names(results_list)) {
+  if(!is.null(results_list[[model_name]]) && !is.null(results_list[[model_name]]$interaction_p)) {
+    p_val <- results_list[[model_name]]$interaction_p
+    
+    interaction_summary <- rbind(interaction_summary, 
+                                 data.frame(
+                                   Model = model_name,
+                                   Interaction_Term = "PFOA × Sex",
+                                   P_Value = p_val,
+                                   P_Value_Formatted = format.pval(p_val, digits = 3, eps = 0.001),
+                                   stringsAsFactors = FALSE
+                                 ))
+  }
+}
+
+# 6. 输出结果
+if(nrow(interaction_summary) > 0) {
+  # 创建美观的表格
+  interaction_table <- interaction_summary %>%
+    rename(
+      "模型" = Model,
+      "交互项" = Interaction_Term,
+      "P值" = P_Value_Formatted
+    )
+  
+  kable_output <- knitr::kable(
+    interaction_table,
+    align = "c",
+    caption = "PFOA与性别整体交互作用的Wald检验结果（似然比检验）"
+  ) %>%
+    kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+      full_width = FALSE,
+      position = "center"
+    ) %>%
+    row_spec(0, bold = TRUE, background = "#f5f5f5")
+  
+  print(kable_output)
+  
+  # 保存结果
+  write.csv(interaction_summary, "PFOA_性别_整体交互作用检验结果.csv", row.names = FALSE)
+  cat("\n结果已保存至: PFOA_性别_整体交互作用检验结果.csv\n")
+  
+  # 7. 结果解读
+  cat(paste0("\n", strrep("=", 60), "\n"))
+  cat("结果解读\n")
+  cat(strrep("=", 60), "\n")
+  
+  for(i in 1:nrow(interaction_summary)) {
+    model_name <- interaction_summary$Model[i]
+    p_value <- interaction_summary$P_Value[i]
+    
+    cat(sprintf("\n● %s:\n", model_name))
+    cat(sprintf("  交互作用P值 = %.4f\n", p_value))
+    
+    if(!is.na(p_value)) {
+      if(p_value < 0.001) {
+        cat("  → 交互作用极显著 (P < 0.001)\n")
+      } else if(p_value < 0.01) {
+        cat(sprintf("  → 交互作用高度显著 (P = %.3f)\n", p_value))
+      } else if(p_value < 0.05) {
+        cat(sprintf("  → 交互作用显著 (P = %.3f)\n", p_value))
+      } else if(p_value < 0.1) {
+        cat(sprintf("  → 交互作用边缘显著 (P = %.3f)\n", p_value))
+      } else {
+        cat(sprintf("  → 交互作用不显著 (P = %.3f)\n", p_value))
+      }
+      
+      if(p_value < 0.05) {
+        cat("  ※ 结论：PFOA与结局的关联强度在男性和女性中存在统计学显著差异。\n")
+        cat("  ※ 建议：需要分别报告男性和女性的分层分析结果。\n")
+      } else {
+        cat("  ※ 结论：PFOA与结局的关联强度在男性和女性中无统计学显著差异。\n")
+        cat("  ※ 建议：可以报告合并人群的结果，性别分层分析作为敏感性分析。\n")
+      }
+    } else {
+      cat("  ※ 无法计算交互作用P值\n")
+    }
+  }
+  
+} else {
+  cat("\n没有成功计算任何交互作用检验结果。\n")
+}
+
+# 8. 生成详细的结果表格
+cat(paste0("\n", strrep("=", 60), "\n"))
+cat("详细的模型系数结果\n")
+cat(strrep("=", 60), "\n")
+
+# 创建所有模型的系数表格
+all_coefficients <- data.frame()
+
+for(model_name in names(results_list)) {
+  if(!is.null(results_list[[model_name]]) && !is.null(results_list[[model_name]]$coefficients)) {
+    coef_df <- results_list[[model_name]]$coefficients %>%
+      mutate(
+        Model = model_name,
+        OR_CI = sprintf("%.2f (%.2f-%.2f)", estimate, conf.low, conf.high)
+      ) %>%
+      select(Model, term, OR_CI, p.value)
+    
+    all_coefficients <- rbind(all_coefficients, coef_df)
+  }
+}
+
+if(nrow(all_coefficients) > 0) {
+  # 创建宽格式表格
+  wide_table <- all_coefficients %>%
+    pivot_wider(
+      names_from = Model,
+      values_from = c(OR_CI, p.value),
+      names_glue = "{Model}_{.value}"
+    )
+  
+  # 创建美观的表格
+  kable_coef <- wide_table %>%
+    knitr::kable(
+      align = "c",
+      caption = "各模型中PFOA和性别相关变量的系数估计"
+    ) %>%
+    kable_styling(
+      bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+      full_width = FALSE,
+      position = "center"
+    ) %>%
+    row_spec(0, bold = TRUE, background = "#f5f5f5")
+  
+  print(kable_coef)
+  
+  # 保存系数结果
+  write.csv(wide_table, "PFOA_性别_模型系数结果.csv", row.names = FALSE)
+  cat("\n系数结果已保存至: PFOA_性别_模型系数结果.csv\n")
+}

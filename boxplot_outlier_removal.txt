@@ -1,0 +1,27 @@
+getwd()
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+library(dplyr)
+# 读取数据
+data <- read.csv("PFOA.csv")
+
+# 查看数据结构
+str(data)
+
+# 定义一个函数来去除异常值
+remove_outliers <- function(x) {
+  q1 <- quantile(x, 0.25)
+  q3 <- quantile(x, 0.75)
+  iqr <- q3 - q1
+  lower_bound <- q1 - 1.5 * iqr
+  upper_bound <- q3 + 1.5 * iqr
+  x[x < lower_bound | x > upper_bound] <- NA
+  return(x)
+}
+
+# 应用函数去除异常值
+data_clean <- data %>%
+  mutate(across(c(PFDE, PFOA, PFOS, PFHS, PFNA), remove_outliers))
+
+# 查看处理后的数据结构
+str(data_clean)
+write.csv(data_clean, "PFOA_clean.csv", row.names = FALSE)

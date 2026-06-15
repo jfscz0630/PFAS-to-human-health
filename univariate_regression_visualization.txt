@@ -1,0 +1,98 @@
+# 清除环境并设置工作目录
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/疾病关系')
+# ------------ 读取并预处理数据 ------------
+data <- read.csv("CVD.csv", fileEncoding="UTF-8-BOM")
+
+# 修正可能的列名异常
+colnames(data)[1] <- "group"
+
+# ------------ 简单直接：手动指定顺序 ------------
+# 从您的图片看，原始顺序是PFNA、PFHxS、PFOS、PFOA（从下往上）
+# 我们希望PFOA、PFOS、PFHxS、PFNA（从上往下）
+# 所以我们只需要按这个顺序处理数据
+
+# 定义期望的顺序（从下到上）
+desired_order <- c("PFNA", "PFHxS", "PFOS", "PFOA")
+
+# 按照这个顺序处理数据
+data$group <- factor(data$group, levels = desired_order)
+data <- data[order(data$group, data$Quartile), ]
+
+# ------------ 构建标签矩阵 ------------
+label_text <- list(c("Group", "Quartile", "OR (95% CI)"))
+
+# 注意：这里我们使用 rev(desired_order) 来反转顺序
+for (grp in rev(levels(data$group))) {  # 使用rev反转顺序
+  label_text <- append(label_text, list(c(grp, "", "")))
+  subset_data <- data[data$group == grp, ]
+  for (i in 1:nrow(subset_data)) {
+    current_quartile <- subset_data$Quartile[i]
+    if (current_quartile == "Q1") {
+      or_display <- "Ref"
+    } else {
+      or_display <- sprintf("%.2f (%.2f-%.2f)",
+                            subset_data$OR[i],
+                            subset_data$Lower[i],
+                            subset_data$Upper[i])
+    }
+    label_text <- append(label_text, list(
+      c("", 
+        current_quartile,
+        or_display)
+    ))
+  }
+}
+
+label_matrix <- do.call(rbind, label_text)
+
+# ------------ 构建绘图数据向量 ------------
+mean_vec <- c(NA)
+lower_vec <- c(NA)
+upper_vec <- c(NA)
+
+# 同样使用反转的顺序
+for (grp in rev(levels(data$group))) {
+  mean_vec <- c(mean_vec, NA, data$OR[data$group == grp])
+  lower_vec <- c(lower_vec, NA, data$Lower[data$group == grp])
+  upper_vec <- c(upper_vec, NA, data$Upper[data$group == grp])
+}
+
+# ------------ 生成森林图 ------------
+library(forestplot)
+
+fp <- forestplot(
+  label = label_matrix,
+  mean = mean_vec,
+  lower = lower_vec,
+  upper = upper_vec,
+  zero = 1,
+  xlog = TRUE,
+  col = fpColors(box = "#1c61b6", line = "#1c61b6"),
+  txt_gp = fpTxtGp(
+    cex = 1.5,
+    label = gpar(cex = 1.5, fontface = "plain"),
+    ticks = gpar(cex = 1.5),
+    xlab = gpar(cex = 1.5),
+    title = gpar(cex = 2)
+  ),
+  title = "Cardiovascular Disease",
+  boxsize = 0.2,
+  align = c("l", "c", "c"),
+  is.summary = c(TRUE, rep(FALSE, nrow(label_matrix)-1)),
+  colgap = unit(6, "mm"),
+  line.margin = unit(2, "mm"),
+  lineheight = "auto",
+  ci.vertices = TRUE,
+  lwd.ci = 2,
+  grid = structure(c(1), gp = gpar(lty = 2, col = "gray")),
+  xticks = c(0.25, 0.5, 1, 2, 4),
+  new_page = FALSE
+)
+
+# ------------ 导出高清图片 ------------
+pdf("CVD.pdf", 
+    width = 10,
+    height = 10)
+print(fp)
+dev.off()

@@ -1,0 +1,128 @@
+# 清除环境并设置工作目录
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+
+# 加载必要的包
+library(tidyverse)
+library(survey)
+library(forestplot)
+
+# 读取数据
+data <- read.csv("无敌基线表单因素回归版.csv")
+
+# 预处理数据
+data <- data %>%
+  mutate(
+    # 将PFAS变量转换为分类因子
+    across(c(PFOA, PFOS, PFNA, PFHS), 
+           ~ factor(., levels = 1:4, labels = c("Q1", "Q2", "Q3", "Q4"))),
+    # 分类变量转换为因子
+    across(c(sex, race, Smoke), as.factor)
+  )
+
+# 定义自变量和协变量
+pfas_vars <- c("PFOA", "PFOS", "PFNA", "PFHS")
+covariates <- c("sex", "age", "race", "Smoke", "BMI")
+
+# 分析：二分类结局的逻辑回归（加协变量）
+outcomes <- c("DM", "CVD", "HTN", "GFR")
+results_list <- list()
+
+for (outcome in outcomes) {
+  formula <- as.formula(paste(outcome, "~", 
+                              paste(c(pfas_vars, covariates), collapse = "+")))
+  
+  # 创建加权设计
+  design <- svydesign(ids = ~1, weights = ~weight, data = data)
+  model <- svyglm(formula, design = design, family = quasibinomial())
+  
+  # 提取结果并处理变量名
+  coefs <- summary(model)$coefficients
+  or <- exp(coefs[, 1])
+  ci <- exp(confint(model))
+  
+  # 分离变量名和四分位等级
+  results <- data.frame(
+    Term = rownames(coefs),
+    OR = or,
+    Lower = ci[, 1],
+    Upper = ci[, 2],
+    Model = outcome,
+    stringsAsFactors = FALSE
+  ) %>%
+    mutate(
+      Variable = gsub("(PFOA|PFOS|PFNA|PFHS).*", "\\1", Term),
+      Quartile = gsub(".*(Q2|Q3|Q4)", "\\1", Term)
+    ) %>%
+    filter(Variable %in% pfas_vars) %>%
+    # 补全Q1（参考组）
+    complete(Variable, Quartile = c("Q1", "Q2", "Q3", "Q4"), 
+             fill = list(OR = 1, Lower = 1, Upper = 1)) %>%
+    arrange(Variable, match(Quartile, c("Q1", "Q2", "Q3", "Q4")))
+  
+  results_list[[outcome]] <- results
+}
+
+# 合并结果
+combined_results <- bind_rows(results_list) %>%
+  mutate(
+    Variable = factor(Variable, levels = pfas_vars),
+    Quartile = factor(Quartile, levels = c("Q1", "Q2", "Q3", "Q4"))
+  )
+# 准备森林图数据（带四分位数标签）
+forest_data <- combined_results %>%
+  # 合并变量名和四分位数
+  mutate(
+    Variable_Quartile = paste0(Variable, " (", Quartile, ")"),
+    CI = sprintf("%.2f (%.2f-%.2f)", OR, Lower, Upper),
+    # 定义排序顺序：先按PFAS变量，再按Q1-Q4
+    Variable = factor(Variable, levels = pfas_vars),
+    Quartile = factor(Quartile, levels = c("Q1", "Q2", "Q3", "Q4"))
+  ) %>%
+  arrange(Variable, Quartile) %>%
+  # 创建分组标签
+  group_by(Variable) %>%
+  mutate(
+    Group = cur_group_id(),
+    Is_Reference = (Quartile == "Q1")  # 标记参考组（Q1）
+  ) %>%
+  ungroup()
+
+# 设置森林图标签
+label_text <- cbind(
+  c("PFAS Variable", as.character(forest_data$Variable_Quartile)),  # 第一列：变量+四分位
+  c("OR (95% CI)", forest_data$CI)                                 # 第二列：置信区间
+)
+
+# 绘制分组森林图
+forestplot(
+  labeltext = label_text,
+  mean = c(NA, forest_data$OR),      # 首行为标题，从第二行开始数据
+  lower = c(NA, forest_data$Lower),
+  upper = c(NA, forest_data$Upper),
+  is.summary = c(TRUE, forest_data$Is_Reference),  # 加粗参考组行
+  xlog = TRUE,
+  col = fpColors(
+    box = ifelse(forest_data$Quartile == "Q1", "darkred", "darkblue"),  # Q1用红色
+    line = "darkblue",
+    summary = "black"
+  ),
+  txt_gp = fpTxtGp(
+    label = list(gpar(fontface = "bold"), gpar(fontface = "plain")),  # 标题加粗
+    cex = 0.8
+  ),
+  title = "PFAS Exposure Associations by Quartile (Adjusted Model)",
+  graph.pos = 2,  # 森林图位置在第二列
+  boxsize = 0.15,
+  lwd.ci = 1.5,
+  ci.vertices = TRUE,
+  align = "l",
+  # 添加分组标签
+  hrzl_lines = list(
+    "2" = gpar(lty = 1, columns = 1:2),  # 标题下划线
+    "5" = gpar(lty = 2)                 # 每组间虚线分隔（假设每组4行）
+  )
+)
+# 导出为CSV
+write.csv(forest_data, "PFAS_Results_Ordered.csv", row.names = FALSE)
+

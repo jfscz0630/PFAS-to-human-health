@@ -1,0 +1,89 @@
+library(MASS)
+library(dplyr)
+library(broom)
+
+# 数据预处理 - 修改为无序因子
+df <- df %>%
+  mutate(
+    response = ordered(response),
+    # 修改为普通因子并明确设置参照组
+    BMI_custom = factor(BMI_custom, 
+                       levels = c(1,2,3),
+                       labels = c("<24.9", "24.9-29.9", ">29.9"),
+                       ordered = FALSE),
+    age_custom = factor(age_custom,
+                       levels = c(1,2,3),
+                       labels = c("<39", "39-59", ">59"),
+                       ordered = FALSE),
+    dose_quantile = factor(dose_quantile,
+                          levels = 1:4,
+                          labels = c("Q1", "Q2", "Q3", "Q4"),
+                          ordered = FALSE),
+    race = factor(race,
+                 levels = c(1,2,3,4,6,7),
+                 labels = c("Mexican American", "Other Hispanic",
+                           "White", "Black", "Asian", "Other")),
+    sex = relevel(factor(sex, 
+                        levels = c(1,2),
+                        labels = c("Male", "Female")), 
+                 ref = "Male"),
+    smoking = relevel(factor(smoking,
+                           levels = c(0,1),
+                           labels = c("Non-smoker", "Smoker")), 
+                     ref = "Non-smoker")
+  )
+
+# 自定义分析函数
+run_analysis <- function(var) {
+  formula <- as.formula(paste("response ~", var))
+  model <- polr(formula, data = df, weights = weight, Hess = TRUE)
+  
+  # 获取对比结果
+  term_names <- names(coef(model))
+  ref_level <- levels(df[[var]])[1]
+  
+  results <- data.frame(
+    Variable = paste(var, "vs", ref_level),
+    Level = sapply(term_names, function(x) strsplit(x, var)[[1]][2]),
+    β = coef(model),
+    SE = sqrt(diag(vcov(model))),
+    stringsAsFactors = FALSE
+  ) %>%
+    mutate(
+      t = β / SE,
+      P = 2 * pt(-abs(t), df = model$df.residual),
+      OR = exp(β),
+      CI = sprintf("(%.2f-%.2f)", exp(β - 1.96*SE), exp(β + 1.96*SE))
+    ) %>%
+    select(-Level)
+  
+  return(results)
+}
+
+# 执行分析
+variables <- c("BMI_custom", "age_custom", "dose_quantile",
+             "race", "sex", "smoking")
+
+results <- lapply(variables, function(x) {
+  df <- run_analysis(x)
+  # 添加参照行
+  ref_row <- data.frame(
+    Variable = paste0(x, " (Ref: ", levels(df[[x]])[1], ")"),
+    β = NA, SE = NA, t = NA, P = NA, OR = 1, CI = "(1.00-1.00)"
+  )
+  bind_rows(ref_row, df)
+}) %>% bind_rows()
+
+# 生成三线表
+final_table <- results %>%
+  mutate(
+    across(c(β, SE, t, OR), ~round(., 3)),
+    P = ifelse(P < 0.001, "<0.001", round(P, 3)),
+    `OR (95% CI)` = ifelse(is.na(OR), "1.00 (Ref)", paste(OR, CI))
+  ) %>%
+  select(Variable, β, SE, t, P, `OR (95% CI)`)
+
+knitr::kable(final_table, align = c("l", "r", "r", "r", "r", "l"),
+            col.names = c("Variable", "β", "S.E.", "t", "P", "OR (95% CI)")) %>%
+  kableExtra::kable_styling(bootstrap_options = "striped", full_width = FALSE) %>%
+  kableExtra::row_spec(which(!is.na(final_table$β)), background = "#f8f9fa")

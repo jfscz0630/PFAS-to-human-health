@@ -1,0 +1,63 @@
+# 清除环境并设置工作目录
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/总体积算')
+library(ggplot2)
+library(dplyr)
+
+# 读取数据
+data <- read.csv("年龄.csv")  
+
+# 数据清洗（保留权重列但不再使用）
+analysis_data <- data %>%
+  transmute(age = age,
+            PFNA = PFNA) %>%
+  filter(!is.na(age) & !is.na(PFNA))
+
+# 执行普通最小二乘回归（OLS）
+ols_model <- lm(PFNA ~ age, data = analysis_data)
+
+# 添加预测值和置信区间
+analysis_data <- analysis_data %>%
+  mutate(
+    pred = predict(ols_model, newdata = .),
+    conf_low = predict(ols_model, newdata = ., interval = "confidence")[, "lwr"],
+    conf_high = predict(ols_model, newdata = ., interval = "confidence")[, "upr"]
+  )
+
+# 创建散点图（无权重）
+ggplot(analysis_data, aes(x = age, y = PFNA)) +
+  # 散点图层：固定大小，无权重映射
+  geom_point(alpha = 0.6, color = "dodgerblue", size = 2.5) +
+  # 回归线
+  geom_line(aes(y = pred), color = "red", linewidth = 2) +
+  # 置信区间
+  geom_ribbon(aes(ymin = conf_low, ymax = conf_high), 
+              fill = "pink", alpha = 0.2) +
+  theme_bw() +
+  theme(
+    # ======== 字体增强设置 ======== #
+    text = element_text(size = 16),                       # 全局基础字体尺寸
+    plot.title = element_text(size = 24, face = "bold", hjust = 0.5),  # 标题：24pt加粗居中
+    axis.title.x = element_text(size = 20, face = "bold"), # X轴标题：20pt加粗
+    axis.title.y = element_text(size = 20, face = "bold"), # Y轴标题：20pt加粗
+    axis.text.x = element_text(size = 18),                 # X轴刻度：18pt
+    axis.text.y = element_text(size = 18),                 # Y轴刻度：18pt
+    # =============================== #
+    panel.border = element_rect(color = "black", fill = NA, linewidth = 1)
+  ) +
+  labs(
+    title = "PFNA",
+    x = "Age (years)",
+    y = "PFNA Concentration (ng/mL)"
+  ) +
+  coord_cartesian(ylim = c(
+    min(analysis_data$PFNA, na.rm = TRUE) * 0.9,
+    max(analysis_data$PFNA, na.rm = TRUE) * 1.1
+  ))
+
+ggsave("AGE-PFNA_Unweighted.pdf",  
+       width = 8, height = 6, dpi = 600,
+       device = cairo_pdf)
+
+# 显示模型摘要
+summary(ols_model)

@@ -1,0 +1,53 @@
+# 清除环境并设置工作目录
+rm(list = ls())
+setwd('C:/Users/ASUS/Desktop/NHANES分析/疾病关系')
+# 加载必要的包
+library(tidyverse)
+library(broom)
+library(survey)
+
+# 数据预处理
+df <- read.csv("CKM做多模型.csv") %>% 
+  mutate(across(c(PFOA, PFOS, PFHS, PFNA), ~ factor(., levels = 1:4, labels = c("Q1", "Q2", "Q3", "Q4"))),
+         race = factor(race),
+         sex = factor(sex))
+
+# 定义模型公式
+models <- list(
+  "Model1" = response ~ PFOA + PFOS + PFHS + PFNA,
+  "Model2" = update(response ~ PFOA + PFOS + PFHS + PFNA + age + race + sex, . ~ .),
+  "Model3" = update(response ~ PFOA + PFOS + PFHS + PFNA + age + race + sex + BMI + Smoke, . ~ .)
+)
+
+# 拟合加权Logistic回归
+results <- map(models, ~ svyglm(
+  formula = .x,
+  design = svydesign(ids = ~1, weights = ~weight, data = df),
+  family = quasibinomial()
+)) %>% 
+  map_dfr(~ tidy(.x, exponentiate = TRUE, conf.int = TRUE), .id = "Model") %>% 
+  filter(str_detect(term, "PFNA")) %>% 
+  select(Model, term, estimate, conf.low, conf.high, p.value) %>% 
+  mutate(
+    across(c(estimate, conf.low, conf.high), ~ round(., 2)),
+    OR_CI = sprintf("%.2f (%.2f-%.2f)", estimate, conf.low, conf.high), # 合并OR和CI
+    p.value = format.pval(p.value, digits = 2, eps = 0.01)
+  ) %>% 
+  select(Model, term, OR_CI, p.value)
+# 生成最终表格
+final_table <- results %>% 
+  pivot_wider(names_from = Model, values_from = c(OR, CI, p.value)) %>% 
+  select(term, 
+         OR_Model1, CI_Model1, p.value_Model1,
+         OR_Model2, CI_Model2, p.value_Model2,
+         OR_Model3, CI_Model3, p.value_Model3)
+write.csv(final_table, "CKM多模型.csv", row.names = FALSE)
+
+# 输出结果
+knitr::kable(final_table, align = "c", 
+             col.names = c("Exposure", "OR", "95% CI", "p", 
+                           "OR", "95% CI", "p", 
+                           "OR", "95% CI", "p")) %>% 
+  kableExtra::kable_styling() %>% 
+  add_header_above(c(" " = 1, "Model1" = 3, "Model2" = 3, "Model3" = 3))
+只能单个变量做
